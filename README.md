@@ -3,7 +3,7 @@
 [![npm](https://img.shields.io/npm/v/nwckit)](https://www.npmjs.com/package/nwckit)
 [![license](https://img.shields.io/npm/l/nwckit)](https://github.com/nmassari/nwckit/blob/main/LICENSE)
 
-Browser-first TypeScript toolkit for Nostr Wallet Connect, Lightning payments and NWC-based Bitcoin swap flows.
+Browser-first TypeScript toolkit for Nostr Wallet Connect, Lightning payments, merchant-bound recurring subscriptions and asset-aware swap flows.
 
 **NwcKit** lets web apps connect to a user's NWC wallet, inspect wallet state, create invoices, pay invoices and call supported Lightning/on-chain swap methods over the same encrypted Nostr session.
 
@@ -153,6 +153,8 @@ This keeps the app non-custodial while still giving it a compact API for Lightni
 * Debug logging option
 * Experimental encrypted Nostr app messages for subscription scheduling
 * Pull-invoice validation helpers using one-time request codes
+* Signed merchant subscription offers and QR-safe `nostr:naddr` references
+* Policy-bound recurring-payment execution and wallet-side revocation
 
 ---
 
@@ -171,11 +173,14 @@ Implemented:
 * `get_taproot_asset_balances`
 * `make_taproot_asset_invoice`
 * `pay_taproot_asset_invoice`
+* `pay_subscription_invoice`
+* `revoke_subscription`
 * `create_swap`
 * `get_swap`
 * `refresh_swap`
 * `NostrPaymentMessages`
 * subscription app-message types and invoice-response validation helpers
+* signed merchant offer creation, verification, publication and loading helpers
 
 Notes:
 
@@ -183,6 +188,19 @@ Notes:
 * Swap methods require a compatible wallet service
 * Cross-wallet compatibility is still being expanded
 * NIP-44 v2 is preferred when advertised by the wallet; NIP-04 remains available for legacy wallets
+
+### Compatibility and extension status
+
+| Area | Status | Interoperability |
+| --- | --- | --- |
+| Standard wallet actions | NIP-47 | Works with wallets advertising the corresponding standard methods |
+| NIP-44 v2 transport | Preferred | Falls back to NIP-04 for legacy wallet services |
+| Gift-wrapped app messages | Opt-in | Uses NIP-59 kind `1059`; legacy kind `31947` remains accepted during migration |
+| Taproot Asset methods | Experimental extension | Requires a provider advertising the methods and enforcing asset identity |
+| Asset-aware swaps | Experimental extension | Requires a compatible provider and swap backend |
+| Merchant-bound recurring payments | Experimental proposal | Requires a dedicated scheduler connection and provider-side policy enforcement |
+
+NwcKit does not grant a client capabilities merely because it requests them. The connected wallet service remains authoritative for permissions, spending limits, merchant identity, expiry, revocation and replay protection. Agent labels such as “Mesh” are application metadata, not proof of identity or permission.
 
 ---
 
@@ -300,6 +318,55 @@ MVP message types:
 * `subscription.payment_failed`
 * `subscription.cancel`
 
+### Signed merchant offers and QR references
+
+Merchants can publish a signed, public subscription offer without placing an NWC credential or private key in the QR code. The QR contains a `nostr:naddr` pointer; the customer loads the referenced event and NwcKit verifies its signature, merchant pubkey, event kind, offer identifier and terms.
+
+Supported billing models are:
+
+* `recurring_fixed` — the same amount every billing period
+* `fixed_installments` — a fixed total split across a finite number of installments
+* `recurring_variable` — a variable invoice constrained by per-payment and per-period limits
+
+```ts
+import {
+  createSubscriptionOfferEvent,
+  encodeSubscriptionOfferReference,
+  loadSubscriptionOffer,
+  publishSubscriptionOffer,
+  verifySubscriptionOfferEvent,
+} from "nwckit";
+
+const unsigned = createSubscriptionOfferEvent({
+  merchantPubkey,
+  offer: {
+    protocol: "ecs-subscriptions",
+    version: "0.1",
+    type: "subscription.offer",
+    offerId: "energy-monthly",
+    merchantName: "Example Energy",
+    description: "Monthly energy service",
+    billingModel: "recurring_variable",
+    asset: "LNBTC",
+    amount: "10000",
+    unit: "sat",
+    interval: "monthly",
+    suggestedMaxSinglePayment: "15000",
+    suggestedMaxPeriodSpend: "15000",
+  },
+});
+
+// Sign with a NIP-07 signer or another merchant-controlled signer.
+const signed = await window.nostr.signEvent(unsigned);
+verifySubscriptionOfferEvent(signed);
+await publishSubscriptionOffer(signed, ["wss://relay.example.com"]);
+
+const qrValue = encodeSubscriptionOfferReference(signed, [
+  "wss://relay.example.com",
+]);
+const verified = await loadSubscriptionOffer(qrValue);
+```
+
 The key safety rule is:
 
 ```text
@@ -377,6 +444,24 @@ if (validation.ok) {
     merchant_event: signedMerchantEvent,
   });
 }
+```
+
+`paySubscriptionInvoice()` is intentionally different from a generic `payInvoice()`: it carries the subscription id, unique billing period, one-time request code and complete signed merchant event so the provider can enforce the stored grant.
+
+```ts
+const result = await nwc.paySubscriptionInvoice({
+  subscription_id: "sub_123",
+  billing_period: "2026-11",
+  asset: "LNBTC",
+  invoice: invoiceResponsePayload.invoice,
+  amount: invoiceResponsePayload.amountSats,
+  unit: "sat",
+  request_code: invoiceResponsePayload.requestCode,
+  merchant_event: signedMerchantEvent,
+});
+
+// Revokes the dedicated subscription connection at the wallet service.
+await nwc.revokeSubscription({ reason: "Cancelled by the customer" });
 ```
 
 For `subscription.invoice_response`, `NostrPaymentMessages` also adds a signed
@@ -458,6 +543,21 @@ await client.lookupInvoice({
 await client.listTransactions({
   limit: 10,
   type: "incoming",
+});
+
+await client.paySubscriptionInvoice({
+  subscription_id: "sub_123",
+  billing_period: "2026-11",
+  asset: "LNBTC",
+  invoice: "lnbc...",
+  amount: 10000,
+  unit: "sat",
+  request_code: "one-time-request-code",
+  merchant_event: signedMerchantEvent,
+});
+
+await client.revokeSubscription({
+  reason: "Cancelled by the customer",
 });
 ```
 
@@ -587,6 +687,9 @@ This keeps app code ergonomic while matching NWC wallet expectations internally.
 * Apps operate through NWC permissions
 * Requests and responses are encrypted over Nostr
 * NwcKit does not custody funds
+* A subscription QR contains a public signed offer reference, never an NWC secret
+* Recurring payments require a provider-stored grant bound to one merchant and subscription
+* Revocation is enforced by the wallet service; deleting local UI state alone is not revocation
 * Swap execution depends on the connected wallet service and its backend policy
 * Taproot Asset identity verification is the responsibility of the connected wallet service/provider
 
@@ -619,7 +722,7 @@ NwcKit aims to become a compact browser SDK for Bitcoin apps that need more than
 
 ```bash
 git clone https://github.com/nmassari/NwcKit.git
-cd NwcKit/NwcKit
+cd NwcKit
 npm install
 npm run build
 ```

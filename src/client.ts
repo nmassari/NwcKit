@@ -162,7 +162,7 @@ export class NwcKit {
   private responseSub: { close(): void } | null = null;
   private readonly pending = new Map<string, PendingRequest>();
 
-  constructor(options: NwcKitOptions & { debug?: boolean }) {
+  constructor(options: NwcKitOptions) {
     validateConnection(options.connection);
 
     this.connection = options.connection;

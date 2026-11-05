@@ -82,9 +82,7 @@ export declare class NwcKit {
     private destroyed;
     private responseSub;
     private readonly pending;
-    constructor(options: NwcKitOptions & {
-        debug?: boolean;
-    });
+    constructor(options: NwcKitOptions);
     connect(): Promise<void>;
     disconnect(): Promise<void>;
     getInfo(): Promise<NwcWalletInfo>;

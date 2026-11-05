@@ -17,6 +17,7 @@ export interface BuildNwcUriParams {
 export interface NwcKitOptions {
     connection: NwcConnection;
     timeoutMs?: number;
+    debug?: boolean;
     onConnectionStateChange?: (state: "connecting" | "connected" | "degraded" | "disconnected", detail?: string) => void;
 }
 export interface NwcWalletInfo {

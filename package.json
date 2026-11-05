@@ -1,7 +1,7 @@
 {
   "name": "nwckit",
-  "version": "0.1.13",
-  "description": "Browser-first TypeScript toolkit for Nostr Wallet Connect, Lightning payments and NWC-based Bitcoin swap flows",
+  "version": "0.1.14",
+  "description": "Browser-first TypeScript toolkit for Nostr Wallet Connect, Lightning payments, recurring subscriptions and asset-aware swaps",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -20,6 +20,9 @@
     "nwc",
     "bitcoin",
     "nip47",
+    "nip44",
+    "subscriptions",
+    "recurring-payments",
     "boltz",
     "swap"
   ],
