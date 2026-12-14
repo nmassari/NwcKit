@@ -1,5 +1,23 @@
-import type { NwcKitOptions, NwcWalletInfo, NwcCapabilities, MakeInvoiceParams, PayInvoiceParams, PaySubscriptionInvoiceParams, MakeTaprootAssetInvoiceParams, PayTaprootAssetInvoiceParams, LookupInvoiceParams, ListTransactionsParams, CreateSwapParams, CreateSwapRequestParams, CreateSwapResponse, CreateOnchainToLightningSwapParams, CreateLightningToOnchainSwapParams, SwapStatusParams, NwcBalanceResponse, NwcAssetBalancesResponse, MakeInvoiceResponse, PayInvoiceResponse, PaySubscriptionInvoiceResponse, RevokeSubscriptionParams, RevokeSubscriptionResponse, MakeTaprootAssetInvoiceResponse, PayTaprootAssetInvoiceResponse, InvoiceLookupResponse, ListTransactionsResponse, OnchainToLightningSwapResponse, LightningToOnchainSwapResponse, SwapOperationStatusResponse, RefreshSwapStatusResponse } from "./types.js";
+import type { NwcKitOptions, NwcWalletInfo, NwcCapabilities, MakeInvoiceParams, PayInvoiceParams, PaySubscriptionInvoiceParams, MakeTaprootAssetInvoiceParams, PayTaprootAssetInvoiceParams, LookupInvoiceParams, ListTransactionsParams, CreateSwapParams, CreateSwapRequestParams, CreateSwapResponse, CreateOnchainToLightningSwapParams, CreateLightningToOnchainSwapParams, SwapStatusParams, NwcBalanceResponse, NwcAssetBalancesResponse, MakeInvoiceResponse, PayInvoiceResponse, PaySubscriptionInvoiceResponse, RevokeSubscriptionParams, RevokeSubscriptionResponse, MakeTaprootAssetInvoiceResponse, PayTaprootAssetInvoiceResponse, InvoiceLookupResponse, ListTransactionsResponse, OnchainToLightningSwapResponse, LightningToOnchainSwapResponse, SwapOperationStatusResponse, RefreshSwapStatusResponse, SubscriptionAuthorization } from "./types.js";
 type NwcMethodMap = {
+    list_authorizations: {
+        params: Record<string, never>;
+        result: {
+            authorizations: SubscriptionAuthorization[];
+        };
+    };
+    revoke_subscription_authorization: {
+        params: {
+            subscription_id: string;
+            authorization_id: string;
+            reason?: string;
+        };
+        result: {
+            subscription_id: string;
+            revoked: boolean;
+            revoked_at?: number;
+        };
+    };
     get_info: {
         params: Record<string, never>;
         result: NwcWalletInfo;
@@ -80,12 +98,16 @@ export declare class NwcKit {
     private connected;
     private connectingPromise;
     private destroyed;
+    private generation;
     private responseSub;
     private readonly pending;
     constructor(options: NwcKitOptions);
     connect(): Promise<void>;
     disconnect(): Promise<void>;
+    private closeConnection;
     getInfo(): Promise<NwcWalletInfo>;
+    /** Fetch permissions for this credential, independently of the relay's public info event. */
+    getConnectionInfo(): Promise<NwcWalletInfo>;
     supports(method: string, info?: NwcWalletInfo): Promise<boolean>;
     supportsSwaps(info?: NwcWalletInfo): Promise<boolean>;
     getCapabilities(info?: NwcWalletInfo): Promise<NwcCapabilities>;

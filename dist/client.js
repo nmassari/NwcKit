@@ -28,6 +28,7 @@ export class NwcKit {
     connected = false;
     connectingPromise = null;
     destroyed = false;
+    generation = 0;
     responseSub = null;
     pending = new Map();
     constructor(options) {
@@ -48,18 +49,28 @@ export class NwcKit {
         if (this.connectingPromise)
             return this.connectingPromise;
         this.notifyConnectionState("connecting");
-        this.connectingPromise = this.openRelayConnection();
-        try {
-            await this.connectingPromise;
+        const generation = this.generation;
+        const connecting = this.openRelayConnection().then(() => {
+            if (generation !== this.generation)
+                throw new NwcError("DISCONNECTED", "Connection cancelled");
             this.startResponseSubscription();
             this.connected = true;
             this.notifyConnectionState("connected");
+        });
+        this.connectingPromise = connecting;
+        try {
+            await connecting;
         }
         finally {
-            this.connectingPromise = null;
+            if (this.connectingPromise === connecting)
+                this.connectingPromise = null;
         }
     }
     async disconnect() {
+        this.closeConnection();
+    }
+    closeConnection() {
+        this.generation++;
         this.responseSub?.close();
         this.responseSub = null;
         for (const [requestId, pending] of this.pending) {
@@ -90,6 +101,10 @@ export class NwcKit {
         catch (error) {
             this.log("NWC info event lookup failed; falling back to encrypted get_info request.", error);
         }
+        return this.request("get_info", {});
+    }
+    /** Fetch permissions for this credential, independently of the relay's public info event. */
+    async getConnectionInfo() {
         return this.request("get_info", {});
     }
     async supports(method, info) {
@@ -255,12 +270,17 @@ export class NwcKit {
     }
     async request(method, params) {
         this.assertConnected();
+        const generation = this.generation;
         const hasParams = Object.keys(params ?? {}).length > 0;
         const requestBody = hasParams
             ? { method, params }
             : { method };
         const plaintext = JSON.stringify(requestBody);
         const encrypted = await encryptContentWithMode(this.encryptionMode, plaintext, this.clientSecret, this.connection.walletPubkey);
+        if (generation !== this.generation)
+            throw new NwcError("DISCONNECTED", "Connection changed");
+        if (this.pending.size >= 64)
+            throw new NwcError("BUSY", "Too many pending wallet requests");
         const unsignedEvent = {
             kind: NWC_REQUEST_KIND,
             created_at: nowSeconds(),
@@ -287,14 +307,25 @@ export class NwcKit {
                 reject,
             });
         });
-        const pubs = this.pool.publish([this.connection.relayUrl], signedEvent);
-        for (const pub of pubs) {
-            pub.on?.("ok", () => this.log("relay publish ok"));
-            pub.on?.("seen", () => this.log("relay publish seen"));
-            pub.on?.("failed", (reason) => {
-                this.log("relay publish failed:", reason);
-                this.notifyConnectionState("degraded", reason);
-            });
+        // A failed publish may already have reached the wallet. Never replay a payment.
+        const publishFailed = () => {
+            const pending = this.pending.get(signedEvent.id);
+            if (!pending)
+                return;
+            clearTimeout(pending.timer);
+            this.pending.delete(signedEvent.id);
+            this.notifyConnectionState("degraded", "Relay publish unconfirmed");
+            pending.reject(new NwcError("RELAY_ERROR", "Delivery uncertain. Check wallet activity before retrying.", signedEvent.id));
+        };
+        try {
+            const pubs = this.pool.publish([this.connection.relayUrl], signedEvent);
+            if (!pubs.length)
+                publishFailed();
+            for (const pub of pubs)
+                void pub.catch(publishFailed);
+        }
+        catch {
+            publishFailed();
         }
         const envelope = await responsePromise;
         this.notifyConnectionState("connected");
@@ -307,13 +338,7 @@ export class NwcKit {
         if (this.destroyed)
             return;
         this.destroyed = true;
-        this.responseSub?.close();
-        this.responseSub = null;
-        this.pool.close([this.connection.relayUrl]);
-        this.connected = false;
-        this.connectingPromise = null;
-        this.pending.clear();
-        this.notifyConnectionState("disconnected");
+        this.closeConnection();
     }
     notifyConnectionState(state, detail) {
         try {
@@ -416,7 +441,6 @@ export class NwcKit {
             return;
         this.pending.delete(eTag);
         clearTimeout(pending.timer);
-        this.pending.delete(eTag);
         pending.resolve(envelope);
     }
     assertConnected() {
@@ -468,7 +492,7 @@ function walletInfoSupports(info, method) {
     return (info.methods ?? []).includes(normalized);
 }
 function getCapabilitiesFromInfo(info) {
-    const methods = info.methods ?? [];
+    const methods = Array.isArray(info.methods) ? info.methods.filter(m => typeof m === "string") : [];
     const has = (method) => methods.includes(method);
     const canCreateSwap = has("create_swap");
     const canGetSwap = has("get_swap");
@@ -476,10 +500,13 @@ function getCapabilitiesFromInfo(info) {
     return {
         methods,
         canGetInfo: has("get_info"),
+        canListAuthorizations: has("list_authorizations"),
         canGetBalance: has("get_balance"),
         canMakeInvoice: has("make_invoice"),
         canPayInvoice: has("pay_invoice"),
         canPaySubscriptionInvoice: has("pay_subscription_invoice"),
+        canCreateSubscriptionAuthorization: has("create_subscription_authorization"),
+        canRevokeSubscriptionAuthorization: has("revoke_subscription_authorization"),
         canRevokeSubscription: has("revoke_subscription"),
         canLookupInvoice: has("lookup_invoice"),
         canListTransactions: has("list_transactions"),

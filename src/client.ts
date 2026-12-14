@@ -49,6 +49,7 @@ import type {
   LightningToOnchainSwapResponse,
   SwapOperationStatusResponse,
   RefreshSwapStatusResponse,
+  SubscriptionAuthorization,
 } from "./types.js";
 
 // ---- NWC protocol kinds ----
@@ -57,6 +58,14 @@ const NWC_REQUEST_KIND = 23194;
 const NWC_RESPONSE_KIND = 23195;
 
 type NwcMethodMap = {
+  list_authorizations: {
+    params: Record<string, never>;
+    result: { authorizations: SubscriptionAuthorization[] };
+  };
+  revoke_subscription_authorization: {
+    params: { subscription_id: string; authorization_id: string; reason?: string };
+    result: { subscription_id: string; revoked: boolean; revoked_at?: number };
+  };
   get_info: {
     params: Record<string, never>;
     result: NwcWalletInfo;
@@ -158,6 +167,7 @@ export class NwcKit {
   private connected = false;
   private connectingPromise: Promise<void> | null = null;
   private destroyed = false;
+  private generation = 0;
 
   private responseSub: { close(): void } | null = null;
   private readonly pending = new Map<string, PendingRequest>();
@@ -183,19 +193,27 @@ export class NwcKit {
     if (this.connectingPromise) return this.connectingPromise;
 
     this.notifyConnectionState("connecting");
-    this.connectingPromise = this.openRelayConnection();
-
-    try {
-      await this.connectingPromise;
+    const generation = this.generation;
+    const connecting = this.openRelayConnection().then(() => {
+      if (generation !== this.generation) throw new NwcError("DISCONNECTED", "Connection cancelled");
       this.startResponseSubscription();
       this.connected = true;
       this.notifyConnectionState("connected");
+    });
+    this.connectingPromise = connecting;
+    try {
+      await connecting;
     } finally {
-      this.connectingPromise = null;
+      if (this.connectingPromise === connecting) this.connectingPromise = null;
     }
   }
 
   async disconnect(): Promise<void> {
+    this.closeConnection();
+  }
+
+  private closeConnection(): void {
+    this.generation++;
     this.responseSub?.close();
     this.responseSub = null;
 
@@ -243,6 +261,11 @@ export class NwcKit {
       this.log("NWC info event lookup failed; falling back to encrypted get_info request.", error);
     }
 
+    return this.request("get_info", {});
+  }
+
+  /** Fetch permissions for this credential, independently of the relay's public info event. */
+  async getConnectionInfo(): Promise<NwcWalletInfo> {
     return this.request("get_info", {});
   }
 
@@ -474,6 +497,7 @@ export class NwcKit {
   ): Promise<NwcMethodMap[TMethod]["result"]> {
     this.assertConnected();
 
+    const generation = this.generation;
     const hasParams = Object.keys(params ?? {}).length > 0;
     const requestBody: NwcRequestEnvelope<TMethod> = hasParams
       ? { method, params }
@@ -488,6 +512,8 @@ export class NwcKit {
       this.connection.walletPubkey
     );
 
+    if (generation !== this.generation) throw new NwcError("DISCONNECTED", "Connection changed");
+    if (this.pending.size >= 64) throw new NwcError("BUSY", "Too many pending wallet requests");
     const unsignedEvent: UnsignedEvent = {
       kind: NWC_REQUEST_KIND,
       created_at: nowSeconds(),
@@ -528,17 +554,20 @@ export class NwcKit {
       });
     });
 
-    const pubs = this.pool.publish([this.connection.relayUrl], signedEvent);
-
-    for (const pub of pubs as any[]) {
-      pub.on?.("ok", () => this.log("relay publish ok"));
-      pub.on?.("seen", () => this.log("relay publish seen"));
-      pub.on?.("failed", (reason: string) => {
-        this.log("relay publish failed:", reason);
-        this.notifyConnectionState("degraded", reason);
-      });
-    }
-
+    // A failed publish may already have reached the wallet. Never replay a payment.
+    const publishFailed = () => {
+      const pending = this.pending.get(signedEvent.id);
+      if (!pending) return;
+      clearTimeout(pending.timer);
+      this.pending.delete(signedEvent.id);
+      this.notifyConnectionState("degraded", "Relay publish unconfirmed");
+      pending.reject(new NwcError("RELAY_ERROR", "Delivery uncertain. Check wallet activity before retrying.", signedEvent.id));
+    };
+    try {
+      const pubs = this.pool.publish([this.connection.relayUrl], signedEvent);
+      if (!pubs.length) publishFailed();
+      for (const pub of pubs) void pub.catch(publishFailed);
+    } catch { publishFailed(); }
     const envelope = await responsePromise;
     this.notifyConnectionState("connected");
 
@@ -557,13 +586,7 @@ export class NwcKit {
     if (this.destroyed) return;
 
     this.destroyed = true;
-    this.responseSub?.close();
-    this.responseSub = null;
-    this.pool.close([this.connection.relayUrl]);
-    this.connected = false;
-    this.connectingPromise = null;
-    this.pending.clear();
-    this.notifyConnectionState("disconnected");
+    this.closeConnection();
   }
 
   private notifyConnectionState(
@@ -693,7 +716,6 @@ export class NwcKit {
     if (!pending) return;
     this.pending.delete(eTag);
     clearTimeout(pending.timer);
-    this.pending.delete(eTag);
     pending.resolve(envelope);
   }
 
@@ -761,7 +783,7 @@ function walletInfoSupports(info: NwcWalletInfo, method: string): boolean {
 }
 
 function getCapabilitiesFromInfo(info: NwcWalletInfo): NwcCapabilities {
-  const methods = info.methods ?? [];
+  const methods = Array.isArray(info.methods) ? info.methods.filter(m => typeof m === "string") : [];
   const has = (method: string) => methods.includes(method);
   const canCreateSwap = has("create_swap");
   const canGetSwap = has("get_swap");
@@ -770,10 +792,13 @@ function getCapabilitiesFromInfo(info: NwcWalletInfo): NwcCapabilities {
   return {
     methods,
     canGetInfo: has("get_info"),
+    canListAuthorizations: has("list_authorizations"),
     canGetBalance: has("get_balance"),
     canMakeInvoice: has("make_invoice"),
     canPayInvoice: has("pay_invoice"),
     canPaySubscriptionInvoice: has("pay_subscription_invoice"),
+    canCreateSubscriptionAuthorization: has("create_subscription_authorization"),
+    canRevokeSubscriptionAuthorization: has("revoke_subscription_authorization"),
     canRevokeSubscription: has("revoke_subscription"),
     canLookupInvoice: has("lookup_invoice"),
     canListTransactions: has("list_transactions"),

@@ -25,6 +25,7 @@ export interface NwcKitOptions {
 }
 
 export interface NwcWalletInfo {
+  subscription_scheduler_pubkey?: string;
   alias?: string;
   color?: string;
   pubkey?: string;
@@ -35,13 +36,27 @@ export interface NwcWalletInfo {
   extensions?: string[];
 }
 
+export interface SubscriptionAuthorization {
+  authorization_id: string;
+  subscription_id: string;
+  merchant_pubkey?: string;
+  asset?: string;
+  max_single_msat?: number | null;
+  max_period_spend?: number | null;
+  expires_at?: string | null;
+  methods: string[];
+}
+
 export interface NwcCapabilities {
+  canListAuthorizations: boolean;
   methods: string[];
   canGetInfo: boolean;
   canGetBalance: boolean;
   canMakeInvoice: boolean;
   canPayInvoice: boolean;
   canPaySubscriptionInvoice: boolean;
+  canCreateSubscriptionAuthorization: boolean;
+  canRevokeSubscriptionAuthorization: boolean;
   canRevokeSubscription: boolean;
   canLookupInvoice: boolean;
   canListTransactions: boolean;
