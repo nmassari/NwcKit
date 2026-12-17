@@ -1,6 +1,6 @@
 {
   "name": "nwckit",
-  "version": "0.1.14",
+  "version": "0.1.15",
   "description": "Browser-first TypeScript toolkit for Nostr Wallet Connect, Lightning payments, recurring subscriptions and asset-aware swaps",
   "type": "module",
   "main": "./dist/index.js",

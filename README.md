@@ -18,6 +18,12 @@ needs the resulting public key; the client secret can remain on the user's devic
 
 ---
 
+## What's new in 0.1.15
+
+- Read [connection permissions](#connection-permissions-and-subscription-grants) with `getConnectionInfo()` and distinguish parent credentials from subscription schedulers.
+- List and revoke recurring payment grants with typed requests on compatible wallets.
+- Handle [relay failures and cancellation](#request-limits-and-relay-failures) without automatically resending payments.
+
 ## 30-second example
 
 ```ts
@@ -523,10 +529,26 @@ await client.disconnect();
 client.destroy();
 ```
 
+Concurrent `connect()` calls share a handshake. Calling `disconnect()` invalidates an unfinished handshake and rejects pending wallet requests. Call `connect()` to reconnect. Use `destroy()` when you are finished with this client.
+
+### Request limits and relay failures
+
+Catch `NwcError` and inspect `code` and, when available, `requestId`.
+
+| Code | What happened | How to respond |
+| --- | --- | --- |
+| `BUSY` | The client already has 64 pending requests. | Wait for outstanding requests to finish. |
+| `RELAY_ERROR` | Publishing failed or returned no publish handles. | Check wallet activity before retrying. |
+| `TIMEOUT` | The response deadline elapsed (default 15 seconds, configurable via `timeoutMs`). | Check whether the wallet processed the request. |
+| `DISCONNECTED` | The client closed or the connection changed. | Reconnect or create a new client after destruction, then refresh permissions. |
+
+NwcKit clears pending requests on publish failure, timeout or disconnect. A missing reply can still mean a payment succeeded. Check the invoice by payment hash or review transaction history before offering a retry.
+
 ### Wallet methods
 
 ```ts
 await client.getInfo();
+await client.getConnectionInfo();
 await client.getBalance();
 
 await client.makeInvoice({
@@ -561,12 +583,47 @@ await client.revokeSubscription({
 });
 ```
 
-### Capability helpers
+### Connection permissions and subscription grants
 
-Use wallet-advertised methods from `get_info` before enabling optional UI actions.
+`getInfo()` first looks for the wallet's public info event and falls back to encrypted `get_info`. Use it for discovery. For controls tied to a specific credential, call `getConnectionInfo()` after connecting. It always sends the encrypted request. Pass its result to the helpers explicitly. Without an argument they use `getInfo()`.
 
 ```ts
-const info = await client.getInfo();
+const info = await client.getConnectionInfo();
+const grants = await client.getCapabilities(info);
+
+if (grants.canListAuthorizations) {
+  const { authorizations } = await client.request("list_authorizations", {});
+  // Show these grants and let the user select one.
+}
+```
+
+A parent credential may have `canCreateSubscriptionAuthorization` and `canRevokeSubscriptionAuthorization`. A scheduler may have only `canPaySubscriptionInvoice`. Check each permission independently. The provider may also return `info.subscription_scheduler_pubkey`. If discovery fails, keep privileged actions disabled. The wallet enforces the grant on every request.
+
+The exported `SubscriptionAuthorization` type includes both identifiers, allowed methods and optional merchant, asset, spending limits and expiry. After the user confirms a specific grant, revoke it using both IDs from that record.
+
+```ts
+import type { NwcKit, SubscriptionAuthorization } from "nwckit";
+
+async function revokeConfirmedGrant(client: NwcKit, grant: SubscriptionAuthorization) {
+  const info = await client.getConnectionInfo();
+  const caps = await client.getCapabilities(info);
+  if (!caps.canRevokeSubscriptionAuthorization) {
+    throw new Error("This connection cannot revoke grants");
+  }
+  const result = await client.request("revoke_subscription_authorization", {
+    subscription_id: grant.subscription_id,
+    authorization_id: grant.authorization_id,
+  });
+  return result.revoked;
+}
+```
+
+These recurring payment methods are provider extensions. Revoking a grant by ID is separate from calling `revokeSubscription()`.
+
+### Capability helpers
+
+```ts
+const info = await client.getConnectionInfo();
 
 await client.supports("pay_invoice", info);
 await client.supports("get_taproot_asset_balances", info);
